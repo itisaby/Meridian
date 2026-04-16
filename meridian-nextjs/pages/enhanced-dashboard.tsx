@@ -144,9 +144,9 @@ function EnhancedDashboard() {
     }
 
     const handleAnalysisComplete = () => {
-        // Refresh dashboard data after analysis completion
-        fetchDashboardData()
-        setIsAnalysisModalOpen(false)
+        // Don't refresh data here — the modal redirects with a full page reload,
+        // which will re-fetch everything. Calling fetchDashboardData() here sets
+        // loading=true, which unmounts the modal before the redirect fires.
     }
 
     useEffect(() => {

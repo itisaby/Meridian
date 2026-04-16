@@ -1,7 +1,7 @@
 # Meridian Backend Skeleton
 # File: main.py
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Header, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -16,8 +16,31 @@ import httpx
 import os
 from contextlib import asynccontextmanager
 
+from dotenv import load_dotenv
+load_dotenv()
+
+from app.mcp_orchestrator import MCPOrchestrator
+
 # Initialize FastAPI app
 app = FastAPI(title="Meridian API", version="1.0.0")
+
+
+@app.on_event("startup")
+async def startup_event():
+    """Initialize MCP orchestrator on startup."""
+    app.state.mcp = MCPOrchestrator()
+    try:
+        await app.state.mcp.start()
+    except Exception as e:
+        print(f"Warning: MCP orchestrator failed to start: {e}")
+        # Non-fatal — app can still run without MCP servers
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    """Clean up MCP orchestrator on shutdown."""
+    if hasattr(app.state, "mcp"):
+        await app.state.mcp.stop()
 
 # CORS middleware
 app.add_middleware(
@@ -27,6 +50,34 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Register routers from app/routes/
+from app.routes import (
+    auth as auth_router_mod,
+    repositories,
+    devops_culture,
+    ai_analysis,
+    ai_test,
+    projects,
+    projects_multi_repo,
+    manager,
+    professional,
+    collaboration,
+    analysis,
+    learning_paths,
+)
+app.include_router(auth_router_mod.router)
+app.include_router(repositories.router)
+app.include_router(devops_culture.router)
+app.include_router(ai_analysis.router)
+app.include_router(ai_test.router)
+app.include_router(projects.router)
+app.include_router(projects_multi_repo.router)
+app.include_router(manager.router)
+app.include_router(professional.router)
+app.include_router(collaboration.router)
+app.include_router(analysis.router)
+app.include_router(learning_paths.router)
 
 # Database setup
 def init_db():
@@ -41,9 +92,28 @@ def init_db():
             email TEXT UNIQUE NOT NULL,
             role TEXT NOT NULL,
             skills TEXT,
+            github_id TEXT,
+            github_login TEXT,
+            avatar_url TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
+    # Add github columns to existing tables (migration-safe)
+    github_columns = [
+        ("github_id", "TEXT"), ("github_login", "TEXT"), ("avatar_url", "TEXT"),
+        ("github_username", "TEXT"), ("github_avatar_url", "TEXT"),
+        ("github_bio", "TEXT"), ("github_location", "TEXT"),
+        ("github_company", "TEXT"), ("github_blog", "TEXT"),
+        ("github_public_repos", "INTEGER DEFAULT 0"),
+        ("github_followers", "INTEGER DEFAULT 0"),
+        ("github_following", "INTEGER DEFAULT 0"),
+        ("github_access_token", "TEXT"),
+    ]
+    for col, coltype in github_columns:
+        try:
+            cursor.execute(f"ALTER TABLE users ADD COLUMN {col} {coltype}")
+        except sqlite3.OperationalError:
+            pass  # column already exists
     
     # Repositories table
     cursor.execute('''
@@ -58,19 +128,7 @@ def init_db():
         )
     ''')
     
-    # Learning paths table
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS learning_paths (
-            id TEXT PRIMARY KEY,
-            user_id TEXT,
-            repo_id TEXT,
-            persona TEXT,
-            path_data TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (user_id) REFERENCES users (id),
-            FOREIGN KEY (repo_id) REFERENCES repositories (id)
-        )
-    ''')
+    # Learning paths table — schema owned by learning_paths_service.init_database()
     
     # Collaboration sessions table
     cursor.execute('''
@@ -89,48 +147,16 @@ def init_db():
 
 # Initialize database on startup
 init_db()
+# Also run the more complete init_db from database module (adds ai_analyses, user_profiles, etc.)
+from app.database import init_db as db_init_db
+db_init_db()
 
-# Pydantic models
-class User(BaseModel):
-    name: str
-    email: str
-    role: str  # student, professional, manager
-    skills: Optional[List[str]] = []
-
-class UserLogin(BaseModel):
-    email: str
-    password: str
-
-class UserSignup(BaseModel):
-    name: str
-    email: str
-    password: str
-    role: str
-
-class UserResponse(BaseModel):
-    id: str
-    name: str
-    email: str
-    role: str
-    skills: List[str]
-    created_at: str
-
-class AuthResponse(BaseModel):
-    user: UserResponse
-    token: str
-
-class Repository(BaseModel):
-    repo_url: str
-    user_id: str
-
-class AnalysisRequest(BaseModel):
-    repo_id: str
-    persona: str
-    user_id: str
-
-class CollaborationSession(BaseModel):
-    repo_id: str
-    user_ids: List[str]
+# Pydantic models (defined in app/models.py, imported here for backward compat)
+from app.models import (
+    User, UserLogin, UserSignup, UserResponse, AuthResponse,
+    GitHubAuth, RoleUpdate, Repository, RepositoryResponse,
+    AnalysisRequest, CollaborationSession,
+)
 
 # WebSocket connection manager
 class ConnectionManager:
@@ -274,295 +300,6 @@ ai_service = AIService()
 async def root():
     return {"message": "Meridian API is running!", "version": "1.0.0"}
 
-# Authentication Routes
-@app.post("/auth/signup", response_model=AuthResponse)
-async def signup(user_data: UserSignup):
-    user_id = str(uuid.uuid4())
-    conn = sqlite3.connect('meridian.db')
-    cursor = conn.cursor()
-    
-    try:
-        # Check if user already exists
-        cursor.execute("SELECT id FROM users WHERE email = ?", (user_data.email,))
-        if cursor.fetchone():
-            raise HTTPException(status_code=400, detail="Email already registered")
-        
-        # Insert new user (in production, hash the password!)
-        cursor.execute(
-            "INSERT INTO users (id, name, email, role, skills) VALUES (?, ?, ?, ?, ?)",
-            (user_id, user_data.name, user_data.email, user_data.role, json.dumps([]))
-        )
-        conn.commit()
-        
-        # Create response
-        user_response = UserResponse(
-            id=user_id,
-            name=user_data.name,
-            email=user_data.email,
-            role=user_data.role,
-            skills=[],
-            created_at=datetime.now().isoformat()
-        )
-        
-        # Generate token (in production, use proper JWT!)
-        token = f"meridian_token_{user_id}"
-        
-        return AuthResponse(user=user_response, token=token)
-        
-    except HTTPException:
-        # Re-raise HTTP exceptions without modification
-        raise
-    except sqlite3.IntegrityError:
-        raise HTTPException(status_code=400, detail="Email already registered")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Signup failed: {str(e)}")
-    finally:
-        conn.close()
-
-@app.post("/auth/login", response_model=AuthResponse)
-async def login(login_data: UserLogin):
-    conn = sqlite3.connect('meridian.db')
-    cursor = conn.cursor()
-    
-    try:
-        # Find user by email (in production, verify hashed password!)
-        cursor.execute(
-            "SELECT id, name, email, role, skills, created_at FROM users WHERE email = ?",
-            (login_data.email,)
-        )
-        user_row = cursor.fetchone()
-        
-        if not user_row:
-            # Create demo users if they don't exist
-            demo_users = [
-                ("demo_student_id", "Demo Student", "student@demo.com", "student"),
-                ("demo_dev_id", "Demo Developer", "dev@demo.com", "professional"), 
-                ("demo_manager_id", "Demo Manager", "manager@demo.com", "manager")
-            ]
-            
-            for demo_id, demo_name, demo_email, demo_role in demo_users:
-                if login_data.email == demo_email:
-                    cursor.execute(
-                        "INSERT OR REPLACE INTO users (id, name, email, role, skills) VALUES (?, ?, ?, ?, ?)",
-                        (demo_id, demo_name, demo_email, demo_role, json.dumps([]))
-                    )
-                    conn.commit()
-                    user_row = (demo_id, demo_name, demo_email, demo_role, json.dumps([]), datetime.now().isoformat())
-                    break
-            
-            if not user_row:
-                raise HTTPException(status_code=401, detail="Invalid email or password")
-        
-        user_id, name, email, role, skills_json, created_at = user_row
-        skills = json.loads(skills_json) if skills_json else []
-        
-        # Create response
-        user_response = UserResponse(
-            id=user_id,
-            name=name,
-            email=email,
-            role=role,
-            skills=skills,
-            created_at=created_at
-        )
-        
-        # Generate token (in production, use proper JWT!)
-        token = f"meridian_token_{user_id}"
-        
-        return AuthResponse(user=user_response, token=token)
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Login failed: {str(e)}")
-    finally:
-        conn.close()
-
-@app.get("/auth/me", response_model=UserResponse)
-async def get_current_user(authorization: str = None):
-    # Simple token validation (in production, use proper JWT validation!)
-    if not authorization or not authorization.startswith("Bearer meridian_token_"):
-        raise HTTPException(status_code=401, detail="Invalid token")
-    
-    user_id = authorization.replace("Bearer meridian_token_", "")
-    
-    conn = sqlite3.connect('meridian.db')
-    cursor = conn.cursor()
-    
-    try:
-        cursor.execute(
-            "SELECT id, name, email, role, skills, created_at FROM users WHERE id = ?",
-            (user_id,)
-        )
-        user_row = cursor.fetchone()
-        
-        if not user_row:
-            raise HTTPException(status_code=404, detail="User not found")
-        
-        user_id, name, email, role, skills_json, created_at = user_row
-        skills = json.loads(skills_json) if skills_json else []
-        
-        return UserResponse(
-            id=user_id,
-            name=name,
-            email=email,
-            role=role,
-            skills=skills,
-            created_at=created_at
-        )
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to get user: {str(e)}")
-    finally:
-        conn.close()
-
-@app.post("/auth/logout")
-async def logout():
-    # In production, invalidate the token
-    return {"message": "Logged out successfully"}
-
-@app.post("/users")
-async def create_user(user: User):
-    user_id = str(uuid.uuid4())
-    conn = sqlite3.connect('meridian.db')
-    cursor = conn.cursor()
-    
-    try:
-        cursor.execute(
-            "INSERT INTO users (id, name, email, role, skills) VALUES (?, ?, ?, ?, ?)",
-            (user_id, user.name, user.email, user.role, json.dumps(user.skills))
-        )
-        conn.commit()
-        return {"user_id": user_id, "status": "created"}
-    except sqlite3.IntegrityError:
-        raise HTTPException(status_code=400, detail="User already exists")
-    finally:
-        conn.close()
-
-@app.get("/users/{user_id}")
-async def get_user(user_id: str):
-    conn = sqlite3.connect('meridian.db')
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,))
-    user = cursor.fetchone()
-    conn.close()
-    
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    
-    return {
-        "id": user[0],
-        "name": user[1],
-        "email": user[2],
-        "role": user[3],
-        "skills": json.loads(user[4]) if user[4] else [],
-        "created_at": user[5]
-    }
-
-@app.post("/repositories")
-async def add_repository(repo: Repository):
-    repo_id = str(uuid.uuid4())
-    
-    # Basic GitHub URL validation
-    if not ("github.com" in repo.repo_url or "gitlab.com" in repo.repo_url):
-        raise HTTPException(status_code=400, detail="Invalid repository URL")
-    
-    repo_name = repo.repo_url.split("/")[-1]
-    
-    conn = sqlite3.connect('meridian.db')
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT INTO repositories (id, user_id, repo_url, repo_name) VALUES (?, ?, ?, ?)",
-        (repo_id, repo.user_id, repo.repo_url, repo_name)
-    )
-    conn.commit()
-    conn.close()
-    
-    return {"repo_id": repo_id, "status": "added", "repo_name": repo_name}
-
-@app.post("/analyze")
-async def analyze_repository(request: AnalysisRequest):
-    # Get repository data
-    conn = sqlite3.connect('meridian.db')
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM repositories WHERE id = ?", (request.repo_id,))
-    repo = cursor.fetchone()
-    conn.close()
-    
-    if not repo:
-        raise HTTPException(status_code=404, detail="Repository not found")
-    
-    # Get GitHub analysis via MCP
-    repo_analysis = await mcp_client.call_tool(
-        "github", "analyze_repository", 
-        {"repo_url": repo[2]}
-    )
-    
-    # Get learning path based on persona
-    learning_context = await mcp_client.call_tool(
-        "learning", "generate_learning_path",
-        {"persona": request.persona, "repo_analysis": repo_analysis}
-    )
-    
-    # Get AI analysis with persona
-    ai_analysis = await ai_service.analyze_with_persona(
-        repo_analysis, request.persona, learning_context
-    )
-    
-    # Save analysis
-    analysis_data = {
-        "repo_analysis": repo_analysis,
-        "learning_context": learning_context,
-        "ai_analysis": ai_analysis,
-        "analyzed_at": datetime.now().isoformat()
-    }
-    
-    conn = sqlite3.connect('meridian.db')
-    cursor = conn.cursor()
-    cursor.execute(
-        "UPDATE repositories SET analysis_data = ? WHERE id = ?",
-        (json.dumps(analysis_data), request.repo_id)
-    )
-    conn.commit()
-    conn.close()
-    
-    return {
-        "analysis": ai_analysis,
-        "repo_health": repo_analysis.get("repo_health", 0),
-        "deployment_readiness": repo_analysis.get("deployment_readiness", 0),
-        "timestamp": analysis_data["analyzed_at"]
-    }
-
-@app.get("/repositories/{repo_id}/analysis")
-async def get_analysis(repo_id: str):
-    conn = sqlite3.connect('meridian.db')
-    cursor = conn.cursor()
-    cursor.execute("SELECT analysis_data FROM repositories WHERE id = ?", (repo_id,))
-    result = cursor.fetchone()
-    conn.close()
-    
-    if not result or not result[0]:
-        raise HTTPException(status_code=404, detail="Analysis not found")
-    
-    return json.loads(result[0])
-
-@app.post("/collaboration/start")
-async def start_collaboration(session: CollaborationSession):
-    session_id = str(uuid.uuid4())
-    
-    conn = sqlite3.connect('meridian.db')
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT INTO collaboration_sessions (id, repo_id, participants) VALUES (?, ?, ?)",
-        (session_id, session.repo_id, json.dumps(session.user_ids))
-    )
-    conn.commit()
-    conn.close()
-    
-    return {"session_id": session_id, "status": "started"}
-
 # WebSocket endpoint for real-time collaboration
 @app.websocket("/ws/{session_id}")
 async def websocket_endpoint(websocket: WebSocket, session_id: str):
@@ -578,6 +315,38 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
             
     except WebSocketDisconnect:
         manager.disconnect(websocket, session_id)
+
+# --- MCP Agent Endpoints ---
+
+class AgentQueryRequest(BaseModel):
+    query: str
+    system_prompt: Optional[str] = None
+    model: str = "claude-sonnet-4-20250514"
+
+@app.post("/agent/query")
+async def agent_query(request: AgentQueryRequest):
+    """
+    Send a natural language query to the Claude-powered MCP agent.
+    Claude autonomously decides which MCP tools to call across all servers.
+    """
+    mcp = getattr(app.state, "mcp", None)
+    if not mcp or not mcp._started:
+        raise HTTPException(status_code=503, detail="MCP orchestrator not running")
+
+    result = await mcp.agent_query(
+        query=request.query,
+        system_prompt=request.system_prompt,
+        model=request.model,
+    )
+    return result
+
+@app.get("/agent/status")
+async def agent_status():
+    """Get the status of the MCP orchestrator and all connected servers."""
+    mcp = getattr(app.state, "mcp", None)
+    if not mcp:
+        return {"started": False, "servers": {}}
+    return mcp.get_status()
 
 @app.get("/health")
 async def health_check():

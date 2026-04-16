@@ -119,6 +119,13 @@ class LearningPathsService:
                 updated_at TEXT
             )
         """)
+
+        # Migration: add columns that may not exist yet
+        for col, coltype in [("user_id", "TEXT"), ("repo_full_name", "TEXT"), ("persona", "TEXT")]:
+            try:
+                cursor.execute(f"ALTER TABLE learning_paths ADD COLUMN {col} {coltype}")
+            except sqlite3.OperationalError:
+                pass  # already exists
         
         # User Learning Goals table
         cursor.execute("""
@@ -359,112 +366,150 @@ class LearningPathsService:
             )
         ]
     
-    def save_learning_path(self, learning_path: LearningPath) -> bool:
-        """Save learning path to database"""
+    def save_learning_path(self, learning_path: LearningPath, user_id: str = None, repo_full_name: str = None, persona: str = None) -> bool:
+        """Save learning path to database using real column schema"""
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
-            
-            # Prepare the path data as JSON
-            path_data = {
-                'title': learning_path.title,
-                'description': learning_path.description,
-                'category': learning_path.category,
-                'difficulty_level': learning_path.difficulty_level,
-                'total_estimated_hours': learning_path.total_estimated_hours,
-                'learning_goals': learning_path.learning_goals,
-                'success_criteria': learning_path.success_criteria,
-                'modules': [asdict(m) for m in learning_path.modules],
-                'prerequisites': learning_path.prerequisites,
-                'tags': learning_path.tags,
-                'created_from_analysis_id': getattr(learning_path, 'created_from_analysis_id', None)
-            }
-            
+            now = datetime.now().isoformat()
+
             cursor.execute("""
-                INSERT INTO learning_paths 
-                (id, user_id, repo_id, persona, path_data, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO learning_paths
+                (id, title, description, category, difficulty_level, total_estimated_hours,
+                 learning_goals, success_criteria, modules, prerequisites, tags,
+                 created_from_analysis_id, user_id, repo_full_name, persona, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 learning_path.id,
-                getattr(learning_path, 'user_id', None),
-                getattr(learning_path, 'repo_id', None),
-                getattr(learning_path, 'persona', 'student'),
-                json.dumps(path_data),
-                datetime.now().isoformat()
+                learning_path.title,
+                learning_path.description,
+                learning_path.category,
+                learning_path.difficulty_level,
+                learning_path.total_estimated_hours,
+                json.dumps(learning_path.learning_goals),
+                json.dumps(learning_path.success_criteria),
+                json.dumps([asdict(m) for m in learning_path.modules]),
+                json.dumps(learning_path.prerequisites),
+                json.dumps(learning_path.tags),
+                getattr(learning_path, 'created_from_analysis_id', None),
+                user_id,
+                repo_full_name,
+                persona or 'student',
+                now,
+                now,
             ))
-            
+
             conn.commit()
             conn.close()
             return True
         except Exception as e:
             print(f"Error saving learning path: {e}")
             return False
-            return False
+
+    def save_learning_path_from_dict(self, path_dict: Dict[str, Any], user_id: str, repo_full_name: str, persona: str, analysis_id: str = None) -> Optional[str]:
+        """Save a Claude-generated learning path dict directly. Returns path_id on success."""
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            now = datetime.now().isoformat()
+            path_id = path_dict.get('id') or str(uuid.uuid4())
+
+            # Ensure modules and resources have IDs
+            modules = path_dict.get('modules', [])
+            for mod in modules:
+                if not mod.get('id'):
+                    mod['id'] = str(uuid.uuid4())
+                for res in mod.get('resources', []):
+                    if not res.get('id'):
+                        res['id'] = str(uuid.uuid4())
+
+            cursor.execute("""
+                INSERT OR REPLACE INTO learning_paths
+                (id, title, description, category, difficulty_level, total_estimated_hours,
+                 learning_goals, success_criteria, modules, prerequisites, tags,
+                 created_from_analysis_id, user_id, repo_full_name, persona, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                path_id,
+                path_dict.get('title', 'Untitled Learning Path'),
+                path_dict.get('description', ''),
+                path_dict.get('category', 'General'),
+                path_dict.get('difficulty_level', 'intermediate'),
+                path_dict.get('total_estimated_hours', 4),
+                json.dumps(path_dict.get('learning_goals', [])),
+                json.dumps(path_dict.get('success_criteria', [])),
+                json.dumps(modules),
+                json.dumps(path_dict.get('prerequisites', [])),
+                json.dumps(path_dict.get('tags', [])),
+                analysis_id,
+                user_id,
+                repo_full_name,
+                persona,
+                now,
+                now,
+            ))
+
+            conn.commit()
+            conn.close()
+            return path_id
+        except Exception as e:
+            print(f"Error saving learning path from dict: {e}")
+            return None
     
-    def get_user_learning_paths(self, user_id: str) -> List[Dict[str, Any]]:
-        """Get all learning paths for a user"""
+    def get_user_learning_paths(self, user_id: str, repo_full_name: str = None) -> List[Dict[str, Any]]:
+        """Get all learning paths for a user, optionally filtered by repo"""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
-        
-        # Get learning paths for the user from the actual table schema
-        cursor.execute("""
-            SELECT id, user_id, repo_id, persona, path_data, created_at
-            FROM learning_paths 
-            WHERE user_id = ?
-            ORDER BY created_at DESC
-        """, (user_id,))
-        
+
+        if repo_full_name:
+            cursor.execute("""
+                SELECT id, title, description, category, difficulty_level, total_estimated_hours,
+                       learning_goals, success_criteria, modules, prerequisites, tags,
+                       created_from_analysis_id, created_at, updated_at, user_id, repo_full_name, persona
+                FROM learning_paths
+                WHERE user_id = ? AND repo_full_name = ?
+                ORDER BY created_at DESC
+            """, (user_id, repo_full_name))
+        else:
+            cursor.execute("""
+                SELECT id, title, description, category, difficulty_level, total_estimated_hours,
+                       learning_goals, success_criteria, modules, prerequisites, tags,
+                       created_from_analysis_id, created_at, updated_at, user_id, repo_full_name, persona
+                FROM learning_paths
+                WHERE user_id = ?
+                ORDER BY created_at DESC
+            """, (user_id,))
+
         results = cursor.fetchall()
         conn.close()
-        
+
         learning_paths = []
         for row in results:
             try:
-                # Parse the path_data JSON
-                path_data = json.loads(row[4]) if row[4] else {}
-                
-                # Create a learning path dict with fallback values
                 learning_path = {
                     'id': row[0],
-                    'title': path_data.get('title', 'Untitled Learning Path'),
-                    'description': path_data.get('description', 'No description available'),
-                    'category': path_data.get('category', 'General'),
-                    'difficulty_level': path_data.get('difficulty_level', 'intermediate'),
-                    'total_estimated_hours': path_data.get('total_estimated_hours', 8),
-                    'learning_goals': path_data.get('learning_goals', []),
-                    'success_criteria': path_data.get('success_criteria', []),
-                    'modules': path_data.get('modules', []),
-                    'prerequisites': path_data.get('prerequisites', []),
-                    'tags': path_data.get('tags', []),
-                    'repo_id': row[2],
-                    'persona': row[3],
-                    'progress_percentage': 0,  # TODO: Add progress tracking
+                    'title': row[1] or 'Untitled Learning Path',
+                    'description': row[2] or '',
+                    'category': row[3] or 'General',
+                    'difficulty_level': row[4] or 'intermediate',
+                    'total_estimated_hours': row[5] or 4,
+                    'learning_goals': json.loads(row[6]) if row[6] else [],
+                    'success_criteria': json.loads(row[7]) if row[7] else [],
+                    'modules': json.loads(row[8]) if row[8] else [],
+                    'prerequisites': json.loads(row[9]) if row[9] else [],
+                    'tags': json.loads(row[10]) if row[10] else [],
+                    'created_from_analysis_id': row[11],
+                    'created_at': row[12],
+                    'updated_at': row[13],
+                    'repo_full_name': row[15],
+                    'persona': row[16],
+                    'progress_percentage': 0,
                     'progress_status': 'not_started',
-                    'created_at': row[5]
                 }
                 learning_paths.append(learning_path)
             except (json.JSONDecodeError, Exception) as e:
                 print(f"Error parsing learning path data: {e}")
-                # Add a minimal learning path entry even if parsing fails
-                learning_paths.append({
-                    'id': row[0],
-                    'title': 'Learning Path (Data Error)',
-                    'description': 'Error parsing learning path data',
-                    'category': 'General',
-                    'difficulty_level': 'intermediate',
-                    'total_estimated_hours': 0,
-                    'learning_goals': [],
-                    'success_criteria': [],
-                    'modules': [],
-                    'prerequisites': [],
-                    'tags': [],
-                    'repo_id': row[2],
-                    'persona': row[3],
-                    'progress_percentage': 0,
-                    'progress_status': 'not_started',
-                    'created_at': row[5]
-                })
-        
+
         return learning_paths
     
     def get_learning_path_by_id(self, path_id: str) -> Optional[Dict[str, Any]]:
@@ -646,16 +691,99 @@ class LearningPathsService:
         return step.split('.')[0][:50] + "..." if len(step) > 50 else step.split('.')[0]
     
     def _generate_step_specific_resources(self, step: str, resources: List[str], category: str) -> List[LearningResource]:
-        # Generate specific resources for each step
-        return []
-    
+        """Generate placeholder resources for a step, marked for later enrichment with real content."""
+        step_title = self._extract_step_title(step)
+        result = []
+
+        # Create a placeholder resource from the step
+        result.append(LearningResource(
+            id=str(uuid.uuid4()),
+            title=f"Guide: {step_title}",
+            description=f"Learn how to implement: {step}",
+            resource_type="article",
+            url="",
+            difficulty_level="intermediate",
+            estimated_time_minutes=30,
+            tags=[category.lower(), "guide"],
+            source="pending_enrichment"
+        ))
+
+        # Add any resources from the analysis suggestions
+        for i, res_text in enumerate(resources[:2]):
+            result.append(LearningResource(
+                id=str(uuid.uuid4()),
+                title=res_text if len(res_text) < 80 else res_text[:77] + "...",
+                description=f"Recommended resource for {category}",
+                resource_type="documentation",
+                url="",
+                difficulty_level="intermediate",
+                estimated_time_minutes=20,
+                tags=[category.lower(), "recommended"],
+                source="pending_enrichment"
+            ))
+
+        return result
+
     def _generate_practical_resources(self, category: str) -> List[LearningResource]:
-        # Generate hands-on resources
-        return []
-    
+        """Generate placeholder practical resources for hands-on modules."""
+        return [
+            LearningResource(
+                id=str(uuid.uuid4()),
+                title=f"Hands-on Lab: {category} in Practice",
+                description=f"Interactive lab exercise for practicing {category} skills",
+                resource_type="exercise",
+                url="",
+                difficulty_level="intermediate",
+                estimated_time_minutes=60,
+                tags=[category.lower(), "hands-on", "lab"],
+                source="pending_enrichment"
+            ),
+            LearningResource(
+                id=str(uuid.uuid4()),
+                title=f"{category} Best Practices Cheatsheet",
+                description=f"Quick reference guide for {category} best practices",
+                resource_type="documentation",
+                url="",
+                difficulty_level="beginner",
+                estimated_time_minutes=15,
+                tags=[category.lower(), "cheatsheet", "reference"],
+                source="pending_enrichment"
+            ),
+        ]
+
     def _generate_hands_on_exercises(self, steps: List[str], category: str) -> List[Dict[str, Any]]:
-        # Generate practical exercises
-        return []
+        """Generate practical exercises based on implementation steps."""
+        exercises = []
+        for i, step in enumerate(steps[:3]):
+            step_title = self._extract_step_title(step)
+            exercises.append({
+                "title": f"Exercise {i+1}: Implement {step_title}",
+                "description": f"Apply what you learned about {step_title} in a real project context. {step}",
+                "estimated_minutes": 45,
+                "deliverable": f"Working implementation of {step_title}",
+                "difficulty": "intermediate",
+                "hints": [
+                    f"Start by reviewing the documentation for {category}",
+                    "Break the task into smaller sub-tasks",
+                    "Test each change incrementally"
+                ]
+            })
+
+        # Add a capstone exercise
+        exercises.append({
+            "title": f"Capstone: Complete {category} Implementation",
+            "description": f"Combine all steps to implement a complete {category} solution for your project",
+            "estimated_minutes": 90,
+            "deliverable": f"Fully implemented {category} workflow",
+            "difficulty": "advanced",
+            "hints": [
+                "Review all previous exercises before starting",
+                "Create a checklist of all required components",
+                "Document your implementation decisions"
+            ]
+        })
+
+        return exercises
     
     def _generate_prerequisites(self, category: str) -> List[str]:
         # Generate prerequisites based on category

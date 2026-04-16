@@ -26,6 +26,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             } else if (slug[0] === 'github' && !slug[1]) {
                 // Handle /api/repositories/github -> /repositories/github/repos
                 url = `${BACKEND_URL}/repositories/github/repos`
+            } else if (slug[0] === 'github' && slug[1] === 'activity' && slug[2] && slug[3]) {
+                // /api/repositories/github/activity/owner/repo
+                url = `${BACKEND_URL}/repositories/github/activity/${slug[2]}/${slug[3]}`
             } else if (slug[0] === 'sync') {
                 url = `${BACKEND_URL}/repositories/github/sync`
             } else if (slug[1] === 'analyze') {

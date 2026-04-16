@@ -323,3 +323,81 @@ async def get_github_repositories(authorization: str = Header(None)):
         
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to fetch GitHub repositories: {str(e)}")
+
+
+@router.get("/github/activity/{owner}/{repo}")
+async def get_github_activity(owner: str, repo: str, authorization: str = Header(None)):
+    """Get recent activity (commits, PRs, issues) for a GitHub repository."""
+    token = extract_token_from_header(authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    user_data = get_user_from_token(token)
+    if not user_data:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+    github_token = user_data.get("github_access_token")
+    if not github_token:
+        raise HTTPException(status_code=400, detail="GitHub access token not found")
+
+    import requests as req
+
+    headers = {
+        "Accept": "application/vnd.github.v3+json",
+        "Authorization": f"token {github_token}",
+        "User-Agent": "Meridian-App"
+    }
+
+    activities = []
+
+    try:
+        # Fetch recent commits
+        commits_resp = req.get(
+            f"https://api.github.com/repos/{owner}/{repo}/commits?per_page=5",
+            headers=headers
+        )
+        if commits_resp.status_code == 200:
+            for c in commits_resp.json():
+                activities.append({
+                    "type": "commit",
+                    "title": c["commit"]["message"].split("\n")[0][:80],
+                    "description": c["commit"]["message"],
+                    "timestamp": c["commit"]["author"]["date"],
+                    "author": {
+                        "name": c["commit"]["author"]["name"],
+                        "avatar_url": c["author"]["avatar_url"] if c.get("author") else "",
+                        "login": c["author"]["login"] if c.get("author") else c["commit"]["author"]["name"],
+                    },
+                    "status": "success",
+                    "url": c["html_url"],
+                    "sha": c["sha"][:7],
+                })
+
+        # Fetch recent PRs
+        prs_resp = req.get(
+            f"https://api.github.com/repos/{owner}/{repo}/pulls?state=all&per_page=3&sort=updated",
+            headers=headers
+        )
+        if prs_resp.status_code == 200:
+            for pr in prs_resp.json():
+                activities.append({
+                    "type": "pull_request",
+                    "title": pr["title"][:80],
+                    "description": (pr.get("body") or "")[:200],
+                    "timestamp": pr["updated_at"],
+                    "author": {
+                        "name": pr["user"]["login"],
+                        "avatar_url": pr["user"]["avatar_url"],
+                        "login": pr["user"]["login"],
+                    },
+                    "status": "open" if pr["state"] == "open" else ("closed" if not pr.get("merged_at") else "success"),
+                    "url": pr["html_url"],
+                })
+
+        # Sort by timestamp descending
+        activities.sort(key=lambda a: a["timestamp"], reverse=True)
+
+        return {"activities": activities[:10]}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to fetch activity: {str(e)}")

@@ -5,7 +5,7 @@ type MCPTool = {
     name: string;
     displayName: string;
     description: string;
-    role: 'professional' | 'manager';
+    role: 'professional' | 'manager' | 'content';
     parameters: string[];
 };
 
@@ -65,6 +65,27 @@ const MCP_TOOLS: MCPTool[] = [
         description: 'Team capacity planning and resource optimization',
         role: 'manager',
         parameters: ['repositories', 'upcoming_projects']
+    },
+    {
+        name: 'fetch_youtube_tutorials',
+        displayName: 'Fetch YouTube Tutorials',
+        description: 'Fetch real YouTube tutorial videos for any DevOps topic (no API key needed)',
+        role: 'content',
+        parameters: ['topic', 'max_results']
+    },
+    {
+        name: 'search_learning_content',
+        displayName: 'Search Learning Content',
+        description: 'Search for learning content across YouTube and web articles via Brave Search',
+        role: 'content',
+        parameters: ['query', 'content_type', 'difficulty_level']
+    },
+    {
+        name: 'enrich_learning_path',
+        displayName: 'Enrich Learning Path',
+        description: 'Enrich a learning path with real YouTube videos and web articles',
+        role: 'content',
+        parameters: ['learning_path_id']
     }
 ];
 
@@ -87,13 +108,22 @@ export default function MCPTestPage() {
         team_size: '5',
         timeframe: '30d',
         repositories: 'repo1,repo2,repo3',
-        upcoming_projects: 'New feature rollout, Performance improvements'
+        upcoming_projects: 'New feature rollout, Performance improvements',
+        topic: 'Kubernetes deployment',
+        max_results: '5',
+        query: 'Docker container security best practices',
+        content_type: 'video',
+        difficulty_level: 'intermediate',
+        learning_path_id: ''
     });
     const [loading, setLoading] = useState(false);
     const [result, setResult] = useState<any>(null);
     const [error, setError] = useState<string>('');
 
     const canUseToolForUser = (tool: MCPTool, userRole: string): boolean => {
+        if (tool.role === 'content') {
+            return true; // Content tools available to all roles
+        }
         if (tool.role === 'professional') {
             return ['professional', 'manager'].includes(userRole);
         }
@@ -320,13 +350,14 @@ export default function MCPTestPage() {
                             </div>
                             <div className="bg-green-600/20 border border-green-500/30 rounded-lg p-4 hover:bg-green-600/30 transition-all duration-200">
                                 <div className="flex items-center justify-between mb-2">
-                                    <h4 className="font-semibold text-green-300">AI Integration</h4>
-                                    <span className="text-green-200 text-xl">🤖</span>
+                                    <h4 className="font-semibold text-green-300">Content Tools</h4>
+                                    <span className="text-green-200 text-xl">🔍</span>
                                 </div>
-                                <p className="text-green-200 text-sm mb-1">Gemini AI ready</p>
+                                <p className="text-green-200 text-sm mb-1">3 tools + Brave Search</p>
                                 <div className="flex flex-wrap gap-1 mt-2">
-                                    <span className="px-2 py-1 bg-green-700/30 text-green-200 text-xs rounded">Real-time Analysis</span>
-                                    <span className="px-2 py-1 bg-green-700/30 text-green-200 text-xs rounded">Smart Insights</span>
+                                    <span className="px-2 py-1 bg-green-700/30 text-green-200 text-xs rounded">YouTube</span>
+                                    <span className="px-2 py-1 bg-green-700/30 text-green-200 text-xs rounded">Web Articles</span>
+                                    <span className="px-2 py-1 bg-green-700/30 text-green-200 text-xs rounded">Enrichment</span>
                                 </div>
                             </div>
                         </div>
@@ -346,7 +377,7 @@ export default function MCPTestPage() {
                                     <div className="text-xs text-gray-400">Avg Response</div>
                                 </div>
                                 <div className="text-center">
-                                    <div className="text-xl font-bold text-purple-400">8/8</div>
+                                    <div className="text-xl font-bold text-purple-400">11/11</div>
                                     <div className="text-xs text-gray-400">Tools Ready</div>
                                 </div>
                                 <div className="text-center">

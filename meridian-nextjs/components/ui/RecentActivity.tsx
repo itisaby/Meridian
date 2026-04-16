@@ -22,6 +22,7 @@ interface GitHubActivity {
     }
     status?: 'success' | 'failure' | 'pending' | 'open' | 'closed'
     url?: string
+    sha?: string
 }
 
 interface RecentActivityProps {
@@ -34,95 +35,31 @@ export function RecentActivity({ repositoryFullName, className = '' }: RecentAct
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
 
-    useEffect(() => {
-        fetchRecentActivity()
-    }, [repositoryFullName])
-
     const fetchRecentActivity = useCallback(async () => {
+        if (!repositoryFullName || !repositoryFullName.includes('/')) {
+            setLoading(false)
+            return
+        }
+
         try {
             setLoading(true)
             setError(null)
 
-            // For now, we'll create mock data that looks realistic
-            // In a real implementation, you would fetch from GitHub API
-            const mockActivities: GitHubActivity[] = [
-                {
-                    type: 'commit',
-                    title: 'feat: Add enhanced dashboard with dynamic metrics',
-                    description: 'Implemented comprehensive dashboard with AI-driven insights and real-time scoring',
-                    timestamp: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(), // 2 hours ago
-                    author: {
-                        name: 'Arnab Maity',
-                        avatar_url: `https://github.com/itisaby.png`,
-                        login: 'itisaby'
-                    },
-                    status: 'success',
-                    url: `https://github.com/${repositoryFullName}/commit/abc123`
-                },
-                {
-                    type: 'deployment',
-                    title: 'Production Deployment',
-                    description: 'Deployed to production environment successfully',
-                    timestamp: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(), // 4 hours ago
-                    author: {
-                        name: 'GitHub Actions',
-                        avatar_url: 'https://github.com/github.png',
-                        login: 'github-actions[bot]'
-                    },
-                    status: 'success'
-                },
-                {
-                    type: 'pull_request',
-                    title: 'Add comprehensive AI analysis features',
-                    description: 'Implement dynamic scoring system and enhanced dashboard visualization',
-                    timestamp: new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString(), // 6 hours ago
-                    author: {
-                        name: 'Arnab Maity',
-                        avatar_url: `https://github.com/itisaby.png`,
-                        login: 'itisaby'
-                    },
-                    status: 'open',
-                    url: `https://github.com/${repositoryFullName}/pull/42`
-                },
-                {
-                    type: 'commit',
-                    title: 'fix: Resolve API endpoint routing issues',
-                    description: 'Fixed FastAPI path parameter handling for repository names with slashes',
-                    timestamp: new Date(Date.now() - 8 * 60 * 60 * 1000).toISOString(), // 8 hours ago
-                    author: {
-                        name: 'Arnab Maity',
-                        avatar_url: `https://github.com/itisaby.png`,
-                        login: 'itisaby'
-                    },
-                    status: 'success'
-                },
-                {
-                    type: 'issue',
-                    title: 'Dashboard performance optimization needed',
-                    description: 'Enhanced dashboard taking too long to load with multiple API calls',
-                    timestamp: new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString(), // 12 hours ago
-                    author: {
-                        name: 'Arnab Maity',
-                        avatar_url: `https://github.com/itisaby.png`,
-                        login: 'itisaby'
-                    },
-                    status: 'closed'
-                },
-                {
-                    type: 'deployment',
-                    title: 'Staging Deployment',
-                    description: 'Failed to deploy to staging environment - CI/CD pipeline issues',
-                    timestamp: new Date(Date.now() - 18 * 60 * 60 * 1000).toISOString(), // 18 hours ago
-                    author: {
-                        name: 'GitHub Actions',
-                        avatar_url: 'https://github.com/github.png',
-                        login: 'github-actions[bot]'
-                    },
-                    status: 'failure'
-                }
-            ]
+            const [owner, repo] = repositoryFullName.split('/')
+            const token = localStorage.getItem('meridian_token')
 
-            setActivities(mockActivities)
+            const response = await fetch(`/api/repositories/github/activity/${owner}/${repo}`, {
+                headers: {
+                    'Authorization': token ? `Bearer ${token}` : '',
+                }
+            })
+
+            if (response.ok) {
+                const data = await response.json()
+                setActivities(data.activities || [])
+            } else {
+                setError('Failed to fetch activity')
+            }
         } catch (err) {
             setError('Failed to fetch recent activity')
             console.error('Error fetching activity:', err)
@@ -166,16 +103,16 @@ export function RecentActivity({ repositoryFullName, className = '' }: RecentAct
     const formatTimeAgo = (timestamp: string) => {
         const now = new Date()
         const time = new Date(timestamp)
-        const diffInHours = Math.floor((now.getTime() - time.getTime()) / (1000 * 60 * 60))
+        const diffMs = now.getTime() - time.getTime()
+        const diffMins = Math.floor(diffMs / (1000 * 60))
+        const diffHours = Math.floor(diffMs / (1000 * 60 * 60))
+        const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24))
 
-        if (diffInHours < 1) return 'Just now'
-        if (diffInHours === 1) return '1 hour ago'
-        if (diffInHours < 24) return `${diffInHours} hours ago`
-
-        const diffInDays = Math.floor(diffInHours / 24)
-        if (diffInDays === 1) return '1 day ago'
-        if (diffInDays < 7) return `${diffInDays} days ago`
-
+        if (diffMins < 1) return 'Just now'
+        if (diffMins < 60) return `${diffMins}m ago`
+        if (diffHours < 24) return `${diffHours}h ago`
+        if (diffDays === 1) return '1 day ago'
+        if (diffDays < 30) return `${diffDays} days ago`
         return time.toLocaleDateString()
     }
 
@@ -218,22 +155,34 @@ export function RecentActivity({ repositoryFullName, className = '' }: RecentAct
                 <h3 className="text-lg font-semibold text-white">Recent Activity</h3>
                 <div className="text-right">
                     <div className="text-sm text-gray-400">
-                        Last 24 hours
+                        {activities.length} events
                     </div>
                 </div>
             </div>
 
             <div className="space-y-4 max-h-96 overflow-y-auto">
                 {activities.map((activity, index) => (
-                    <div key={index} className="flex items-start space-x-3 group hover:bg-dark-200/50 p-3 rounded-lg transition-colors">
+                    <a
+                        key={index}
+                        href={activity.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-start space-x-3 group hover:bg-dark-200/50 p-3 rounded-lg transition-colors block"
+                    >
                         {/* Avatar */}
                         <div className="flex-shrink-0">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                                src={activity.author.avatar_url}
-                                alt={activity.author.name}
-                                className="w-8 h-8 rounded-full border border-gray-600"
-                            />
+                            {activity.author.avatar_url ? (
+                                /* eslint-disable-next-line @next/next/no-img-element */
+                                <img
+                                    src={activity.author.avatar_url}
+                                    alt={activity.author.name}
+                                    className="w-8 h-8 rounded-full border border-gray-600"
+                                />
+                            ) : (
+                                <div className="w-8 h-8 rounded-full bg-gray-600 flex items-center justify-center">
+                                    <User className="w-4 h-4 text-gray-400" />
+                                </div>
+                            )}
                         </div>
 
                         {/* Content */}
@@ -245,16 +194,16 @@ export function RecentActivity({ repositoryFullName, className = '' }: RecentAct
                                 <span className="text-sm font-medium text-white truncate">
                                     {activity.title}
                                 </span>
+                                {activity.sha && (
+                                    <code className="text-xs text-gray-500 bg-gray-800 px-1 rounded">
+                                        {activity.sha}
+                                    </code>
+                                )}
                             </div>
-
-                            <p className="text-sm text-gray-400 mb-2 line-clamp-2">
-                                {activity.description}
-                            </p>
 
                             <div className="flex items-center justify-between text-xs text-gray-500">
                                 <div className="flex items-center space-x-1">
-                                    <User className="w-3 h-3" />
-                                    <span>{activity.author.name}</span>
+                                    <span>{activity.author.login}</span>
                                 </div>
                                 <div className="flex items-center space-x-1">
                                     <Clock className="w-3 h-3" />
@@ -277,7 +226,7 @@ export function RecentActivity({ repositoryFullName, className = '' }: RecentAct
                                 </span>
                             </div>
                         )}
-                    </div>
+                    </a>
                 ))}
             </div>
 

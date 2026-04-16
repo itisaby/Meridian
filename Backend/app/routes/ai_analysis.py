@@ -15,6 +15,7 @@ class AnalysisRequest(BaseModel):
     repo_url: str
     repo_full_name: str  # e.g., "owner/repo"
     persona: str = "DevOps Engineer"
+    force_refresh: bool = False
 
 
 class AnalysisResponse(BaseModel):
@@ -22,6 +23,8 @@ class AnalysisResponse(BaseModel):
     message: str
     analysis: Optional[Dict[str, Any]] = None
     is_cached: bool = False
+    orchestration_log: Optional[Dict[str, Any]] = None
+    learning_paths: Optional[List[Dict[str, Any]]] = None
 
 
 @router.post("/analyze-repository", response_model=AnalysisResponse)
@@ -51,7 +54,8 @@ async def analyze_repository(
             repo_url=request.repo_url,
             repo_full_name=request.repo_full_name,
             persona=request.persona,
-            github_token=github_token
+            github_token=github_token,
+            force_refresh=request.force_refresh
         )
         
         return AnalysisResponse(**result)
